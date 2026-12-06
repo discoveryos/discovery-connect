@@ -21,6 +21,36 @@ UI is pure ASCII so it renders correctly in `POSIX`/non-UTF-8 terminals (set
 
 ---
 
+## Install
+
+The quickest way to get `dc` is the curl installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/discoveryos/discovery-connect/main/install.sh | bash
+```
+
+It installs into `~/.local/share/discovery-connect`, puts the `dc` command in
+`~/.local/bin`, and keeps your identity/chats in `~/.dc` (never touched on
+upgrade or uninstall). No sudo is required. If Node.js >= 18 is missing, a
+portable Node LTS is downloaded into the install directory.
+
+```bash
+# inspect the script first if you prefer
+curl -fsSL https://raw.githubusercontent.com/discoveryos/discovery-connect/main/install.sh -o install.sh
+less install.sh && bash install.sh
+
+# custom locations / ref
+bash install.sh --dir ~/opt/dc --bin ~/.local/bin --version main
+
+# remove (keeps ~/.dc); add --purge to delete the install directory too
+bash install.sh --uninstall
+```
+
+If `~/.local/bin` is not on your `PATH`, the installer prints the one line to
+add. To manage Node yourself, set `DC_NO_NODE_INSTALL=1`.
+
+---
+
 ## Features
 
 - 🆔 **Generated code per user** — first run creates a stable human address like
