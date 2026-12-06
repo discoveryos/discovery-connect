@@ -102,6 +102,9 @@ const HELP = [
   "  /discover             list groups advertised on the network",
   "  /server <host:port>   connect to a relay hub",
   "  /hub                  show this machine's hub address",
+  "  /chain                show the on-chain registry status",
+  "  /find <code>          find a peer via the on-chain registry",
+  "  /publish [hub]        publish your code -> hub on-chain",
   "  /chat <code>          open a conversation (or pick with Tab)",
   "  /msg <code> <text>    send a one-off message",
   "  /file <path>          send a file (DCFTP) to the active peer",
@@ -823,6 +826,48 @@ export class DcTui {
               ? `your hub: ${addr}\nfriends: DC_SERVER=${addr} dc`
               : "no embedded hub (set DC_HUB_PORT or run: dc hub)"
           );
+          break;
+        }
+        case "chain": {
+          if (!this.node.registryKind) {
+            this.system(
+              "chain registry: off\nset DC_CHAIN_RPC and DC_CHAIN_CONTRACT to enable it"
+            );
+            break;
+          }
+          this.system(
+            `chain registry: ${this.node.registryKind}\ncode: ${this.node.code}\n/publish [hub] to register, /find <code> to look someone up`
+          );
+          break;
+        }
+        case "find": {
+          if (!arg) {
+            this.system("usage: /find <code>");
+            break;
+          }
+          if (!this.node.registryKind) {
+            this.system("chain registry: off (set DC_CHAIN_RPC and DC_CHAIN_CONTRACT)");
+            break;
+          }
+          this.system(`looking up ${arg} on-chain...`);
+          const found = await this.node.lookupRegistry(arg);
+          if (!found) {
+            this.system(`no registry entry / not reachable: ${arg}`);
+            break;
+          }
+          this.ensurePeerConv(this.peerToMember(found));
+          this.activate(found.id);
+          this.system(`found ${found.code} via relay`, found.id);
+          break;
+        }
+        case "publish": {
+          if (!this.node.registryKind) {
+            this.system("chain registry: off (set DC_CHAIN_RPC and DC_CHAIN_CONTRACT)");
+            break;
+          }
+          this.system("publishing to the on-chain registry...");
+          const entry = await this.node.publishRegistry(arg || undefined);
+          this.system(`published ${entry.code} -> ${entry.hub}`);
           break;
         }
         case "chat":

@@ -100,6 +100,20 @@ function readStringAt(hex: string, byteOffset: number): string {
   return Buffer.from(data, "hex").toString("utf8");
 }
 
+/** ABI-encode the `resolve` return tuple (handy for mocks and contract tests). */
+export function encodeResolveResult(entry: RegistryEntry): string {
+  const hub = encodeDynamicString(entry.hub);
+  const name = encodeDynamicString(entry.name ?? "");
+  const updatedAt = entry.updatedAt ? Math.floor(entry.updatedAt / 1000) : 0;
+  const owner = strip0x(entry.owner ?? "0x" + "0".repeat(40)).padStart(WORD, "0");
+  const head =
+    word(4 * 32) +
+    word(4 * 32 + hub.length / 2) +
+    word(updatedAt) +
+    owner.slice(-WORD);
+  return "0x" + head + hub + name;
+}
+
 /**
  * Decode the return tuple `(string hub, string name, uint64 updatedAt,
  * address owner)`. Returns undefined for an empty/unregistered entry.

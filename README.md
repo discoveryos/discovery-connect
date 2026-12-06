@@ -39,7 +39,7 @@ UI is pure ASCII so it renders correctly in `POSIX`/non-UTF-8 terminals (set
 - 🖥️ **Responsive TUI** — panes for peers/groups, chat, a dedicated typing box,
   input, and status; animated sunset logo splash; ASCII-safe by default.
 - 🧪 **Tested end-to-end** — discovery, chat, typing, read receipts, files,
-  groups, agent bridge, and relay-hub presence/messaging.
+  groups, agent bridge, relay-hub presence/messaging, and on-chain discovery.
 
 ---
 
@@ -90,8 +90,50 @@ dc hub --port 42070          # prints the DC_SERVER=... line to share
 ```
 
 The relay is a plain TCP rendezvous/forwarder — think of it as your own small
-server, not a blockchain. Every client opens one TCP session to the hub; the hub
-broadcasts the roster and forwards addressed frames.
+server. Every client opens one TCP session to the hub; the hub broadcasts the
+roster and forwards addressed frames. An optional on-chain **phone book** can
+tell clients which hub to join, but messages never go on-chain (see below).
+
+### Finding friends with an on-chain registry (optional)
+
+The chain is used only for **discovery**, never for chat or files. A tiny
+contract maps your code to the relay hub you are reachable through:
+
+```
+code "86-13-kali"  ->  hub "203.0.113.5:42070", name "kali"
+```
+
+Point `dc` at any EVM-compatible chain and the deployed
+[`contracts/DcRegistry.sol`](./contracts/DcRegistry.sol):
+
+```bash
+export DC_CHAIN_RPC=https://rpc.example.org     # read-only RPC is enough
+export DC_CHAIN_CONTRACT=0x...                  # deployed DcRegistry address
+export DC_CHAIN_FROM=0x...                      # optional: unlocked account for writes
+```
+
+Then register your own code and look friends up:
+
+```bash
+dc register 203.0.113.5:42070   # publish your code -> hub
+dc find 86-13-kali              # look a friend up
+dc chain                        # show registry status for your own code
+```
+
+`dc msg` / `dc send` also fall back to the registry automatically: if a code is
+not in the LAN/relay roster, `dc` looks it up on-chain, joins the advertised
+hub, and delivers the message. In the TUI use `/find <code>` and
+`/publish [hub]`.
+
+Notes:
+
+- Writes use `eth_sendTransaction`, so the RPC node must control an unlocked
+  account (`DC_CHAIN_FROM`, otherwise the first `eth_accounts` entry). Local key
+  signing is intentionally out of scope to keep the package dependency-free.
+- Anyone can register any code unless you add access control to the contract;
+  treat the registry as a hint, not an identity proof.
+- Without `DC_CHAIN_RPC` + `DC_CHAIN_CONTRACT` everything works exactly as
+  before (LAN + self-hosted hub).
 
 ---
 
@@ -109,6 +151,9 @@ dc msg 86-13-kali "hey"   # one-shot message
 dc send 86-13-kali ./a.zip
 dc group study-room       # create a group you administer
 dc join K7Q2MX            # request to join a group
+dc chain                  # show on-chain registry status
+dc find 86-13-kali        # look a code up on-chain
+dc register <host:port>   # publish your code -> hub on-chain
 dc banner --loop          # animate the sunset logo
 ```
 
@@ -135,7 +180,10 @@ dc banner --loop          # animate the sunset logo
 /deny <n>             deny request n
 /agent <prompt>       ask the active peer to run a coding agent
 /localagent <prompt>  run opencode locally
-/server <host:port>   join (or switch) a relay hub
+/server <host:port>   join a relay hub
+/chain                show the on-chain registry status
+/find <code>          find a peer via the on-chain registry
+/publish [hub]        publish your code -> hub on-chain
 /hub                  show this machine's hub address to share
 /id                   show your generated code
 ```
@@ -205,6 +253,10 @@ when a message is actually displayed; the sender turns that message box green.
 | `DC_UNICODE=1` | use block-art logo instead of ASCII |
 | `DC_ALLOW_AGENT=1` | allow peers to request local agent runs (approval still required) |
 | `DC_AGENT_CMD` | agent command, e.g. `opencode run` (default) |
+| `DC_CHAIN_RPC` | EVM JSON-RPC endpoint (enables the on-chain registry) |
+| `DC_CHAIN_CONTRACT` | `DcRegistry` contract address |
+| `DC_CHAIN_FROM` | unlocked account for registry writes (optional) |
+| `DC_CHAIN_HUB` | default hub used by `dc register` / `/publish` |
 | `DC_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error` |
 | `DC_LOG_TO_FILE=1` | write logs to `~/.dc/logs/dc.log` instead of stderr |
 
@@ -218,7 +270,8 @@ npm run test:e2e
 
 Boots independent nodes in one process and verifies LAN discovery, chat,
 typing, read receipts, DCFTP checksum, group join/approval/relay, the agent
-bridge, and relay-hub presence + messaging (15 checks).
+bridge, relay-hub presence + messaging, and on-chain registry discovery
+(17 checks).
 
 ---
 
@@ -231,6 +284,9 @@ bridge, and relay-hub presence + messaging (15 checks).
 - Remote agent execution is **off by default** and always requires approval.
 - When exposing a hub on the internet, put it behind TLS/SSH tunnelling or a
   firewall you control; the hub itself has no authentication.
+- The optional on-chain registry is **public**: publishing reveals your code,
+  display name, and hub address to anyone reading the chain. Lookups leak which
+  codes you query to your RPC provider.
 
 ---
 

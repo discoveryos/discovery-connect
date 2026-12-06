@@ -5,11 +5,13 @@
  * groups (join approval + relay), and the agent bridge.
  */
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DcNode } from "../src/node";
 import { DcHub } from "../src/net/hub";
+import { encodeResolveResult, EvmRegistry, RegistryEntry } from "../src/net/chain";
 import type { Identity } from "../src/types";
 
 function mkIdentity(code: string, name: string): Identity {
@@ -223,6 +225,89 @@ async function main(): Promise<void> {
       await C.stop().catch(() => undefined);
       await D.stop().catch(() => undefined);
       await hub.close().catch(() => undefined);
+    }
+
+    // ---- on-chain registry: discover a peer's hub, then chat over the relay
+    const chainHub = new DcHub();
+    const chainHubPort = await chainHub.listen(0);
+    const entry: RegistryEntry = {
+      code: "55-55-epsilon",
+      name: "epsilon",
+      hub: `127.0.0.1:${chainHubPort}`,
+      updatedAt: Date.now(),
+      owner: "0x" + "11".repeat(20),
+    };
+
+    // Minimal JSON-RPC node: answers eth_call for the registered code.
+    const rpc = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const msg = JSON.parse(body);
+        const reply = (result: unknown) => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        };
+        if (msg.method !== "eth_call") {
+          res.end(
+            JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { message: "unsupported" } })
+          );
+          return;
+        }
+        const hex = String(msg.params[0].data).replace(/^0x/, "");
+        const args = hex.slice(8);
+        const off = Number(BigInt("0x" + args.slice(0, 64)));
+        const len = Number(BigInt("0x" + args.slice(off * 2, off * 2 + 64)));
+        const code = Buffer.from(
+          args.slice(off * 2 + 64, off * 2 + 64 + len * 2),
+          "hex"
+        ).toString("utf8");
+        reply(code === entry.code ? encodeResolveResult(entry) : "0x");
+      });
+    });
+    await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+    const rpcPort = (rpc.address() as { port: number }).port;
+    const registry = new EvmRegistry({
+      rpc: `http://127.0.0.1:${rpcPort}`,
+      contract: "0x" + "22".repeat(20),
+      logger,
+    });
+
+    const E = new DcNode({
+      identity: mkIdentity("55-55-epsilon", "epsilon"),
+      home: path.join(tmp, "e"),
+      discovery: false,
+      relay: `127.0.0.1:${chainHubPort}`,
+      logger,
+    });
+    // F starts with no knowledge of the hub; the registry must tell it where.
+    const F = new DcNode({
+      identity: mkIdentity("66-66-zeta", "zeta"),
+      home: path.join(tmp, "f"),
+      discovery: false,
+      registry,
+      logger,
+    });
+    try {
+      await E.start();
+      await F.start();
+      const found = await F.lookupRegistry(E.identity.code);
+      assert(found?.id === E.identity.id, "registry lookup resolves epsilon via its hub");
+      ok("on-chain registry resolves code -> hub");
+
+      const regMsg = once(E, "message");
+      await F.sendMessage(E.identity.code, "hello via on-chain discovery");
+      const rm2 = await regMsg;
+      assert(
+        rm2.text === "hello via on-chain discovery" && rm2.from.code === F.identity.code,
+        "registry-discovered message"
+      );
+      ok("message delivered via registry-discovered hub");
+    } finally {
+      await E.stop().catch(() => undefined);
+      await F.stop().catch(() => undefined);
+      await new Promise<void>((resolve) => rpc.close(() => resolve()));
+      await chainHub.close().catch(() => undefined);
     }
 
     // eslint-disable-next-line no-console

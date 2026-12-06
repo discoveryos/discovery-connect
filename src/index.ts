@@ -5,6 +5,7 @@ import path from "node:path";
 import { DcNode } from "./node";
 import { DcTui } from "./tui";
 import { DcHub } from "./net/hub";
+import { createRegistryFromEnv, normalizeHub } from "./net/chain";
 import { loadOrCreateIdentity } from "./identity";
 import { dcPaths, ensureDirs } from "./config";
 import { BannerEngine, bannerStaticAnsi, BANNER_TITLE, BANNER_CREDIT } from "./banner";
@@ -84,6 +85,9 @@ Usage:
   dc send <code> <file>       send a file with DCFTP
   dc group <name>             create a group (admin)
   dc join <groupId>           request to join a group
+  dc chain                    show the on-chain registry status
+  dc find <code>              look a code up in the on-chain registry
+  dc register [host:port]     publish your code -> hub on-chain
   dc help | --help            this help
   dc --version                version
 
@@ -103,12 +107,20 @@ Environment:
   DC_ALLOW_AGENT=1   allow peers to run the local coding agent
   DC_AGENT_CMD       agent command (default "opencode run")
 
+On-chain registry (optional):
+  DC_CHAIN_RPC       EVM JSON-RPC endpoint, e.g. https://...
+  DC_CHAIN_CONTRACT  DcRegistry contract address
+  DC_CHAIN_FROM      unlocked account for writes (optional)
+  DC_CHAIN_HUB       default hub to publish with \`dc register\`
+
 Examples:
   dc id
   dc --server 203.0.113.5:42070
   dc msg 86-13-kali "hey, are you there?"
   dc send 86-13-kali ./report.pdf
   dc group study-room
+  DC_CHAIN_RPC=https://... DC_CHAIN_CONTRACT=0x... dc register 203.0.113.5:42070
+  dc find 86-13-kali
 `);
 }
 
@@ -146,13 +158,21 @@ function parseGlobalFlags(argv: string[]): string[] {
 async function waitForPeer(node: DcNode, target: string, timeoutMs = 8000) {
   const start = Date.now();
   let lastErr: unknown;
+  let lastLookup = 0;
   while (Date.now() - start < timeoutMs) {
     try {
       return node.resolvePeer(target);
     } catch (err) {
       lastErr = err;
-      await sleep(200);
     }
+    // If an on-chain registry is configured, use it to discover the friend's
+    // hub. Lookups hit the RPC, so throttle them.
+    if (node.registryKind && Date.now() - lastLookup > 2000) {
+      lastLookup = Date.now();
+      const found = await node.lookupRegistry(target);
+      if (found) return found;
+    }
+    await sleep(200);
   }
   throw new Error(
     `peer "${target}" not found within ${timeoutMs}ms (${(lastErr as Error)?.message ?? "discovery timeout"})`
@@ -355,6 +375,91 @@ async function cmdBanner(loop: boolean): Promise<void> {
   process.on("SIGTERM", stop);
 }
 
+async function cmdChain(): Promise<void> {
+  const reg = createRegistryFromEnv();
+  const me = loadOrCreateIdentity();
+  if (!reg) {
+    // eslint-disable-next-line no-console
+    console.log("chain registry: off");
+    // eslint-disable-next-line no-console
+    console.log("  set DC_CHAIN_RPC and DC_CHAIN_CONTRACT to enable it");
+    return;
+  }
+  // eslint-disable-next-line no-console
+  console.log("chain registry: evm");
+  // eslint-disable-next-line no-console
+  console.log(`  rpc:       ${process.env.DC_CHAIN_RPC}`);
+  // eslint-disable-next-line no-console
+  console.log(`  contract:  ${process.env.DC_CHAIN_CONTRACT}`);
+  try {
+    const entry = await reg.lookup(me.code);
+    if (!entry) {
+      // eslint-disable-next-line no-console
+      console.log(`  your code: ${me.code} (not registered)`);
+      // eslint-disable-next-line no-console
+      console.log("  publish:   dc register <host:port>");
+    } else {
+      // eslint-disable-next-line no-console
+      console.log(`  your code: ${me.code} -> ${entry.hub}${entry.name ? ` (${entry.name})` : ""}`);
+      if (entry.updatedAt) {
+        // eslint-disable-next-line no-console
+        console.log(`  updated:   ${new Date(entry.updatedAt).toLocaleString()}`);
+      }
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.log(`  lookup failed: ${(err as Error).message}`);
+  }
+}
+
+async function cmdFind(code: string): Promise<void> {
+  const reg = createRegistryFromEnv();
+  if (!reg) {
+    throw new Error("chain registry not configured (set DC_CHAIN_RPC and DC_CHAIN_CONTRACT)");
+  }
+  const entry = await reg.lookup(code);
+  if (!entry) {
+    // eslint-disable-next-line no-console
+    console.log(`no registry entry for ${code}`);
+    return;
+  }
+  // eslint-disable-next-line no-console
+  console.log(`${entry.code}${entry.name ? `  (${entry.name})` : ""}`);
+  // eslint-disable-next-line no-console
+  console.log(`  hub:     ${entry.hub}`);
+  if (entry.updatedAt) {
+    // eslint-disable-next-line no-console
+    console.log(`  updated: ${new Date(entry.updatedAt).toLocaleString()}`);
+  }
+  if (entry.owner) {
+    // eslint-disable-next-line no-console
+    console.log(`  owner:   ${entry.owner}`);
+  }
+}
+
+async function cmdRegister(hubArg?: string): Promise<void> {
+  const reg = createRegistryFromEnv();
+  if (!reg) {
+    throw new Error("chain registry not configured (set DC_CHAIN_RPC and DC_CHAIN_CONTRACT)");
+  }
+  const me = loadOrCreateIdentity();
+  const hub =
+    normalizeHub(hubArg) ??
+    normalizeHub(process.env.DC_CHAIN_HUB) ??
+    normalizeHub(process.env.DC_SERVER) ??
+    normalizeHub(process.env.DC_HUB_ADDR);
+  if (!hub) {
+    throw new Error("usage: dc register <host:port>   (or set DC_CHAIN_HUB / DC_HUB_ADDR)");
+  }
+  const res = await reg.publish({ code: me.code, name: me.name, hub });
+  // eslint-disable-next-line no-console
+  console.log(`registered ${me.code} -> ${hub}`);
+  if (res.tx) {
+    // eslint-disable-next-line no-console
+    console.log(`  tx: ${res.tx}`);
+  }
+}
+
 async function main(): Promise<void> {
   const raw = parseGlobalFlags(process.argv.slice(2));
 
@@ -430,6 +535,18 @@ async function main(): Promise<void> {
       await cmdJoin(id);
       break;
     }
+    case "chain":
+      await cmdChain();
+      break;
+    case "find": {
+      const code = args[0];
+      if (!code) throw new Error("usage: dc find <code>");
+      await cmdFind(code);
+      break;
+    }
+    case "register":
+      await cmdRegister(args[0]);
+      break;
     case "help":
     case "--help":
     case "-h":
