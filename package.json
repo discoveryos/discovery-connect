@@ -1,0 +1,27 @@
+{
+  "name": "discovery-connect",
+  "version": "0.1.0",
+  "description": "dc — LAN-first messaging, file transfer, groups and coding-agent bridge over the Discovery Connect Protocol (DCTP).",
+  "license": "MIT",
+  "bin": {
+    "dc": "dist/src/index.js"
+  },
+  "main": "dist/src/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/src/index.js',0o755)\"",
+    "dev": "tsc -p tsconfig.json --watch",
+    "start": "node dist/src/index.js",
+    "test:e2e": "npm run build && node dist/scripts/e2e.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "blessed": "^0.1.81"
+  },
+  "devDependencies": {
+    "@types/blessed": "^0.1.25",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
