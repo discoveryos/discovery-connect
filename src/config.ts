@@ -7,6 +7,7 @@ export interface DcPaths {
   identity: string;
   peers: string;
   groups: string;
+  history: string;
   inbox: string;
   logs: string;
 }
@@ -22,6 +23,7 @@ export function dcPaths(customHome?: string): DcPaths {
     identity: path.join(home, "identity.json"),
     peers: path.join(home, "peers.json"),
     groups: path.join(home, "groups.json"),
+    history: path.join(home, "history.json"),
     inbox: path.join(home, "inbox"),
     logs: path.join(home, "logs"),
   };

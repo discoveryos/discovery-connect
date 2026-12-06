@@ -4,6 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import type { DcNode, PendingItem } from "./node";
 import type { Group, KnownPeer, Member } from "./types";
+import { HistoryStore } from "./history";
 import {
   BannerEngine,
   bannerStaticTags,
@@ -45,6 +46,12 @@ interface Entry {
 }
 
 const SPINNER = ["|", "/", "-", "\\"];
+
+function lastMessageTs(conv: { messages: Array<{ ts: number }> }): number {
+  let ts = 0;
+  for (const m of conv.messages) if (m.ts > ts) ts = m.ts;
+  return ts;
+}
 
 function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -117,7 +124,7 @@ const HELP = [
   "  /deny <n>             deny pending request n",
   "  /agent <prompt>       ask the active peer to run a coding agent",
   "  /localagent <prompt>  run opencode locally",
-  "  /clear                clear the active conversation",
+  "  /clear                clear the active chat + its saved history",
   "  /quit                 exit",
 ].join("\n");
 
@@ -151,11 +158,16 @@ export class DcTui {
   private quitting = false;
 
   private agentMsgs = new Map<string, { msg: UiMessage; convKey: string | null }>();
+  private history: HistoryStore;
 
   constructor(private node: DcNode) {
+    this.history = new HistoryStore(this.node.paths.history);
+    process.once("exit", () => this.history.flush());
+
     this.build();
     this.wireNode();
     this.setupKeys();
+    this.loadHistory();
     this.syncGroups(this.node.groups());
     this.refreshContacts();
     this.renderChat();
@@ -484,6 +496,8 @@ export class DcTui {
     if (anyTyping || this.hadTyping) {
       this.refreshContacts();
       this.hadTyping = anyTyping;
+      // Animate the spinner in the chat pane too, not just the peer list.
+      this.renderChat();
     }
     // Keep the "scanning LAN" spinner alive while nobody is known.
     if (this.node.peers().length === 0) this.refreshContacts();
@@ -546,6 +560,36 @@ export class DcTui {
     return conv;
   }
 
+  private loadHistory(): void {
+    for (const saved of this.history.load()) {
+      if (this.convs.has(saved.key)) continue;
+      this.convs.set(saved.key, {
+        key: saved.key,
+        kind: saved.kind,
+        title: saved.title,
+        code: saved.code,
+        // Opening old history should not re-send read receipts.
+        messages: saved.messages.map((m) =>
+          m.dir === "in" ? { ...m, readSent: true } : m
+        ),
+        unread: 0,
+        typing: 0,
+      });
+    }
+  }
+
+  private scheduleHistorySave(): void {
+    this.history.scheduleSave(
+      [...this.convs.values()].map((c) => ({
+        key: c.key,
+        kind: c.kind,
+        title: c.title,
+        code: c.code,
+        messages: c.messages,
+      }))
+    );
+  }
+
   private activeConv(): Conversation | undefined {
     return this.activeKey ? this.convs.get(this.activeKey) : undefined;
   }
@@ -586,6 +630,7 @@ export class DcTui {
       ts: e.ts,
     };
     conv.messages.push(msg);
+    this.scheduleHistorySave();
     if (this.activeKey === conv.key) {
       this.markRead(conv, msg);
       this.renderChat();
@@ -601,6 +646,7 @@ export class DcTui {
       const msg = conv.messages.find((m) => m.mid === e.mid && m.dir === "out");
       if (msg) {
         msg.status = "seen";
+        this.scheduleHistorySave();
         if (this.activeKey === conv.key) this.renderChat();
         break;
       }
@@ -612,6 +658,7 @@ export class DcTui {
     const conv = this.ensurePeerConv(from);
     conv.typing = typing ? Date.now() + 3200 : 0;
     this.refreshContacts();
+    if (this.activeKey === conv.key) this.renderChat();
     this.screen.render();
   }
 
@@ -620,6 +667,7 @@ export class DcTui {
     conv.typing = e.typing ? Date.now() + 3200 : 0;
     conv.typingLabel = e.from?.code;
     this.refreshContacts();
+    if (this.activeKey === conv.key) this.renderChat();
     this.screen.render();
   }
 
@@ -632,6 +680,7 @@ export class DcTui {
       text: e.text,
       ts: e.ts,
     });
+    this.scheduleHistorySave();
     if (this.activeKey === conv.key) this.renderChat();
     else {
       conv.unread++;
@@ -673,6 +722,7 @@ export class DcTui {
     if (conv) conv.messages.push(msg);
     else this.global.push(msg);
     this.agentMsgs.set(e.xid, { msg, convKey: conv?.key ?? null });
+    if (conv) this.scheduleHistorySave();
     this.renderChat();
   }
 
@@ -688,6 +738,7 @@ export class DcTui {
     if (map) {
       map.msg.text += `\n[agent exited ${e.code ?? "?"}]`;
       this.agentMsgs.delete(e.xid);
+      this.scheduleHistorySave();
       this.renderChat();
     }
   }
@@ -770,6 +821,7 @@ export class DcTui {
       ts: Date.now(),
       status: "sent",
     });
+    this.scheduleHistorySave();
     this.renderChat();
 
     if (conv.kind === "peer") {
@@ -876,7 +928,26 @@ export class DcTui {
             this.system("usage: /chat <code>");
             break;
           }
-          const peer = this.node.resolvePeer(arg);
+          let peer: KnownPeer | undefined;
+          try {
+            peer = this.node.resolvePeer(arg);
+          } catch {
+            // The peer is no longer known but its saved conversation may be.
+            const needle = arg.trim().toLowerCase();
+            const saved = [...this.convs.values()].find(
+              (c) =>
+                c.kind === "peer" &&
+                (c.code.toLowerCase() === needle ||
+                  c.code.toLowerCase().startsWith(needle))
+            );
+            if (saved) {
+              this.activate(saved.key);
+              this.system(`opened saved chat with ${saved.code}`, saved.key);
+              break;
+            }
+            this.system(`error: unknown peer "${arg}" - is it online?`);
+            break;
+          }
           this.ensurePeerConv(this.peerToMember(peer));
           this.activate(peer.id);
           this.system(`talking to ${peer.code}`, peer.id);
@@ -901,6 +972,7 @@ export class DcTui {
             status: "sent",
           });
           this.activate(peer.id);
+          this.scheduleHistorySave();
           await this.node.sendMessage(peer.id, m[2], mid);
           this.renderChat();
           break;
@@ -1013,8 +1085,14 @@ export class DcTui {
         }
         case "clear": {
           const conv = this.activeConv();
-          if (conv) conv.messages = [];
-          else this.global = [];
+          if (conv) {
+            conv.messages = [];
+            conv.unread = 0;
+            this.scheduleHistorySave();
+            this.refreshContacts();
+          } else {
+            this.global = [];
+          }
           this.renderChat();
           break;
         }
@@ -1170,7 +1248,10 @@ export class DcTui {
 
     const conv = this.convs.get(this.activeKey);
     if (!conv) return;
-    this.chat.setLabel(` Chat - ${conv.title} `);
+    const typingNow = conv.typing > Date.now();
+    this.chat.setLabel(
+      ` Chat - ${conv.title}${typingNow ? " [typing] " : " "} `
+    );
 
     const out: string[] = [];
     for (const msg of conv.messages) {
@@ -1180,7 +1261,7 @@ export class DcTui {
       }
       out.push(...this.renderMessageBox(msg, width));
     }
-    if (conv.typing > Date.now()) {
+    if (typingNow) {
       out.push(`{magenta-fg}${this.spinner()} ${escapeTags(conv.typingLabel ?? conv.code)} is typing...{/}`);
     }
     if (out.length === 0) {
@@ -1360,6 +1441,33 @@ export class DcTui {
       entries.push({ kind: "group", id: g.id });
     }
 
+    // Conversations restored from ~/.dc/history.json whose peer is no longer
+    // known and whose group is no longer joined. Keep them reachable so old
+    // chats are readable after a restart.
+    const known = new Set<string>([
+      ...peers.map((p) => p.id),
+      ...groups.map((g) => g.id),
+    ]);
+    const archived = [...this.convs.values()]
+      .filter((c) => !known.has(c.key) && c.messages.some((m) => m.dir !== "sys"))
+      .sort((a, b) => lastMessageTs(b) - lastMessageTs(a));
+
+    if (archived.length) {
+      items.push("{bold}{#ff9966-fg}HISTORY{/}");
+      entries.push({ kind: "header" });
+      for (const conv of archived) {
+        const active = this.activeKey === conv.key;
+        const mark = active ? "{cyan-fg}>{/}" : " ";
+        const icon =
+          conv.kind === "group"
+            ? `{magenta-fg}${escapeTags(conv.title)}{/}`
+            : `{gray-fg}o{/} ${escapeTags(conv.code || conv.title)}`;
+        const unread = conv.unread > 0 ? ` {yellow-fg}(${conv.unread}){/}` : "";
+        items.push(`${mark} ${icon} {gray-fg}saved{/}${unread}`);
+        entries.push({ kind: conv.kind, id: conv.key });
+      }
+    }
+
     const idx = typeof this.contacts.selected === "number" ? this.contacts.selected : 0;
     this.entries = entries;
     this.contacts.setItems(items);
@@ -1410,6 +1518,7 @@ export class DcTui {
     if (this.spinnerTimer) clearInterval(this.spinnerTimer);
     if (this.splashTimer) clearInterval(this.splashTimer);
     if (this.typingTimer) clearTimeout(this.typingTimer);
+    this.history.flush();
     try {
       await this.node.stop();
     } catch {

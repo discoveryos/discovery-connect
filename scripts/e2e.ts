@@ -11,6 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DcNode } from "../src/node";
 import { DcHub } from "../src/net/hub";
+import { HistoryStore } from "../src/history";
 import { encodeResolveResult, EvmRegistry, RegistryEntry } from "../src/net/chain";
 import type { Identity } from "../src/types";
 
@@ -309,6 +310,82 @@ async function main(): Promise<void> {
       await new Promise<void>((resolve) => rpc.close(() => resolve()));
       await chainHub.close().catch(() => undefined);
     }
+
+    // ---- persistent chat history
+    const historyFile = path.join(tmp, "history", "history.json");
+    const store = new HistoryStore(historyFile);
+    const savedAt = Date.now();
+    const convs = [
+      {
+        key: A.identity.id,
+        kind: "peer" as const,
+        title: B.identity.code,
+        code: B.identity.code,
+        messages: [
+          {
+            id: "m1",
+            dir: "in" as const,
+            label: B.identity.code,
+            text: "old hello",
+            ts: savedAt - 2000,
+          },
+          {
+            id: "m2",
+            dir: "sys" as const,
+            label: "",
+            text: "system line should not persist",
+            ts: savedAt - 1500,
+          },
+          {
+            id: "m3",
+            mid: "mid-3",
+            dir: "out" as const,
+            label: "me",
+            text: "old reply",
+            ts: savedAt - 1000,
+            status: "seen" as const,
+          },
+        ],
+      },
+    ];
+    assert(store.save(convs), "history save succeeds");
+    assert(fs.existsSync(historyFile), "history file written");
+
+    const loaded = new HistoryStore(historyFile).load();
+    assert(loaded.length === 1, "history conversation round-trips");
+    assert(loaded[0].messages.length === 2, "system lines filtered from history");
+    assert(loaded[0].messages[0].text === "old hello", "incoming history text");
+    assert(loaded[0].messages[1].status === "seen", "outgoing history status");
+    ok("history round-trip + system-line filtering");
+
+    const debounced = new HistoryStore(historyFile);
+    debounced.scheduleSave(convs, 60_000);
+    debounced.flush();
+    assert(debounced.load().length === 1, "flush writes immediately");
+    ok("history flush persists before quit");
+
+    fs.writeFileSync(historyFile, "{not json", "utf8");
+    assert(new HistoryStore(historyFile).load().length === 0, "corrupt history tolerated");
+    fs.writeFileSync(historyFile, JSON.stringify({ version: 1, conversations: [{ key: "" }] }));
+    assert(new HistoryStore(historyFile).load().length === 0, "invalid history entries dropped");
+    ok("corrupt history is tolerated");
+
+    const limited = new HistoryStore(historyFile, 2);
+    limited.save([
+      {
+        ...convs[0],
+        messages: [1, 2, 3, 4].map((n) => ({
+          id: `t${n}`,
+          dir: "out" as const,
+          label: "me",
+          text: `msg ${n}`,
+          ts: savedAt + n,
+        })),
+      },
+    ]);
+    const kept = new HistoryStore(historyFile).load()[0].messages;
+    assert(kept.length === 2 && kept[1].text === "msg 4", "history keeps newest messages");
+    ok("history keeps newest messages within the limit");
 
     // eslint-disable-next-line no-console
     console.log(`\nALL ${results.length} E2E CHECKS PASSED`);

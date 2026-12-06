@@ -69,6 +69,10 @@ add. To manage Node yourself, set `DC_NO_NODE_INSTALL=1`.
 - 💬 **1:1 chat** with a dedicated **typing box** (animated spinner +
   `typing...`) and **read receipts** — a sent message box turns **green**
   (`[seen]`) when the other side has actually viewed it.
+- 💾 **Persistent chat history** — conversations are saved to
+  `~/.dc/history.json` and restored after you quit and reopen `dc`, even when
+  the other peer is offline. Old chats without a live peer appear under a
+  `HISTORY` section in the left pane.
 - 📦 **DCFTP** — magic-wormhole-style file transfer with streaming
   backpressure, `<file>.dctp-part` temp files, and **SHA-256 verification**.
 - 👥 **Groups / communities** — admin-hosted, **join requests** go to the admin
@@ -225,7 +229,23 @@ dc banner --loop          # animate the sunset logo
 /publish [hub]        publish your code -> hub on-chain
 /hub                  show this machine's hub address to share
 /id                   show your generated code
+/clear                clear the active chat and its saved history
 ```
+
+### Chat history
+
+Messages are written to `~/.dc/history.json` (debounced while you type and
+flushed on quit). Only real chat/agent messages are stored — status lines are
+not. The newest 1000 messages per conversation are kept.
+
+When you start `dc` again:
+
+- peers you have seen before still show up (offline) in `PEERS`;
+- conversations whose peer or group is no longer present appear under
+  `HISTORY` as `saved`, and can be opened with `Enter` or `/chat <code>`;
+- `/clear` removes the active conversation from both the screen and the file.
+
+Delete `~/.dc/history.json` to wipe all saved chats.
 
 ### Group flow
 
@@ -309,8 +329,8 @@ npm run test:e2e
 
 Boots independent nodes in one process and verifies LAN discovery, chat,
 typing, read receipts, DCFTP checksum, group join/approval/relay, the agent
-bridge, relay-hub presence + messaging, and on-chain registry discovery
-(17 checks).
+bridge, relay-hub presence + messaging, on-chain registry discovery, and
+persistent chat history (21 checks).
 
 ---
 
