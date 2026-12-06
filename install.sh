@@ -5,12 +5,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/discoveryos/discovery-connect/main/install.sh | bash
 #
 # Installs into ~/.local/share/discovery-connect and links the `dc` command in
-# ~/.local/bin. No sudo is required. Node.js >= 18 is used if present, otherwise
-# a portable Node LTS is downloaded into the install directory.
+# ~/.local/bin (or $PREFIX/bin on Termux). No sudo is required. Node.js >= 18 is
+# used if present, otherwise a portable Node LTS is downloaded into the install
+# directory. Termux uses its own `pkg install nodejs` build instead.
 #
 # Environment overrides:
 #   DC_INSTALL_DIR   install location   (default: ~/.local/share/discovery-connect)
-#   DC_BIN_DIR       launcher directory (default: ~/.local/bin)
+#   DC_BIN_DIR       launcher directory (default: ~/.local/bin, or $PREFIX/bin)
 #   DC_REF           git ref/branch/tag (default: main)
 #   DC_REPO          owner/repo         (default: discoveryos/discovery-connect)
 #   DC_SOURCE_DIR    install from a local checkout instead of downloading
@@ -27,10 +28,25 @@
 
 set -euo pipefail
 
+is_termux() {
+  case "${PREFIX:-}" in
+    */com.termux/files/usr) return 0 ;;
+  esac
+  [ -n "${TERMUX_VERSION:-}" ] && return 0
+  [ -d /data/data/com.termux/files/usr ] && return 0
+  return 1
+}
+
+if is_termux; then
+  DEFAULT_BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+else
+  DEFAULT_BIN_DIR="$HOME/.local/bin"
+fi
+
 REPO="${DC_REPO:-discoveryos/discovery-connect}"
 REF="${DC_REF:-main}"
 INSTALL_DIR="${DC_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/discovery-connect}"
-BIN_DIR="${DC_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${DC_BIN_DIR:-$DEFAULT_BIN_DIR}"
 NODE_CHANNEL="${DC_NODE_CHANNEL:-latest-v22.x}"
 SOURCE_DIR="${DC_SOURCE_DIR:-}"
 
@@ -63,8 +79,9 @@ Discovery-Connect (dc) installer.
   curl -fsSL https://raw.githubusercontent.com/discoveryos/discovery-connect/main/install.sh | bash
 
 Installs into ~/.local/share/discovery-connect and links the `dc` command in
-~/.local/bin. No sudo is required. Node.js >= 18 is used if present, otherwise
-a portable Node LTS is downloaded into the install directory.
+~/.local/bin (or $PREFIX/bin on Termux). No sudo is required. Node.js >= 18 is
+used if present, otherwise a portable Node LTS is downloaded into the install
+directory. On Termux, Node.js is installed with `pkg install nodejs`.
 
 Options:
   --dir <path>     install location   (default: ~/.local/share/discovery-connect)
@@ -173,14 +190,85 @@ install_portable_node() {
   export PATH="$INSTALL_DIR/node/bin:$PATH"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
   NPM_BIN="$INSTALL_DIR/node/bin/npm"
+
+  # Official Node builds are glibc-linked and do not run on every Linux platform
+  # (notably Android/Termux or musl). Verify before we continue.
+  if ! "$NODE_BIN" --version >/dev/null 2>&1; then
+    warn "downloaded Node.js cannot run on this system"
+    rm -rf "${INSTALL_DIR:?}/node"
+    return 1
+  fi
+  if ! "$NPM_BIN" --version >/dev/null 2>&1; then
+    warn "downloaded npm cannot run on this system"
+    rm -rf "${INSTALL_DIR:?}/node"
+    return 1
+  fi
+
   info "installed Node.js $("$NODE_BIN" --version) into $INSTALL_DIR/node"
 }
 
-resolve_node() {
+use_existing_node() {
   if have_node && command -v npm >/dev/null 2>&1; then
     NODE_BIN=$(command -v node)
     NPM_BIN=$(command -v npm)
     info "using Node.js $(node --version) at $NODE_BIN"
+    return 0
+  fi
+  return 1
+}
+
+install_termux_node() {
+  command -v pkg >/dev/null 2>&1 || return 1
+  info "Termux detected; installing Node.js with pkg"
+  pkg install -y nodejs </dev/null || return 1
+  hash -r 2>/dev/null || true
+  return 0
+}
+
+resolve_node() {
+  if is_termux; then
+    # Older versions of this installer downloaded a glibc Node build, which
+    # cannot run on Android. Remove any leftover copy.
+    if [ -d "$INSTALL_DIR/node" ]; then
+      warn "removing incompatible Node.js build at $INSTALL_DIR/node"
+      rm -rf "$INSTALL_DIR/node"
+    fi
+    if use_existing_node; then
+      return 0
+    fi
+
+    if [ "${DC_NO_NODE_INSTALL:-0}" = "1" ]; then
+      die "Node.js is required; install it with: pkg install nodejs"
+    fi
+
+    install_termux_node || true
+    hash -r 2>/dev/null || true
+    if use_existing_node; then
+      return 0
+    fi
+
+    # Installed but broken (for example missing libicu after a partial
+    # upgrade): try a reinstall before giving up.
+    if command -v pkg >/dev/null 2>&1; then
+      warn "repairing the Termux Node.js package"
+      pkg install -y --reinstall nodejs </dev/null >/dev/null 2>&1 || true
+      hash -r 2>/dev/null || true
+      if use_existing_node; then
+        return 0
+      fi
+    fi
+
+    cat >&2 <<'MSG'
+error: Node.js on Termux is not usable.
+  Run these, then re-run the installer:
+    pkg update
+    pkg upgrade -y
+    pkg install --reinstall nodejs
+MSG
+    exit 1
+  fi
+
+  if use_existing_node; then
     return 0
   fi
 

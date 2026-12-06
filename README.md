@@ -34,6 +34,15 @@ It installs into `~/.local/share/discovery-connect`, puts the `dc` command in
 upgrade or uninstall). No sudo is required. If Node.js >= 18 is missing, a
 portable Node LTS is downloaded into the install directory.
 
+On **Termux (Android)**, official Node builds are glibc-linked and cannot run,
+so the installer uses Termux's own Node (`pkg install nodejs`) and links `dc`
+into `$PREFIX/bin`. If your Termux Node is already broken (for example a
+missing `libicu`), repair it first:
+
+```bash
+pkg update && pkg upgrade -y && pkg install --reinstall nodejs
+```
+
 ```bash
 # inspect the script first if you prefer
 curl -fsSL https://raw.githubusercontent.com/discoveryos/discovery-connect/main/install.sh -o install.sh
