@@ -465,18 +465,20 @@ export class DcTui {
 
   private wireNode(): void {
     const n = this.node;
-    n.on("peer-online", () => {
+    n.on("peer-online", (p: any) => {
       this.refreshContacts();
       this.updateHeader();
+      if (p?.id) this.retryReadReceipts(p.id);
     });
     n.on("peer-update", () => this.refreshContacts());
     n.on("peer-offline", () => {
       this.refreshContacts();
       this.updateHeader();
     });
-    n.on("peer-connected", () => {
+    n.on("peer-connected", (p: any) => {
       this.refreshContacts();
       this.updateHeader();
+      if (p?.id) this.retryReadReceipts(p.id);
     });
     n.on("peer-disconnected", () => {
       this.refreshContacts();
@@ -651,8 +653,22 @@ export class DcTui {
 
   private markRead(conv: Conversation, msg: UiMessage): void {
     if (msg.dir !== "in" || !msg.mid || msg.readSent) return;
-    msg.readSent = true;
-    if (conv.kind === "peer") void this.node.sendRead(conv.key, msg.mid);
+    if (conv.kind !== "peer") return;
+    void this.node.sendRead(conv.key, msg.mid).then((ok) => {
+      if (!ok) return;
+      msg.readSent = true;
+      this.scheduleHistorySave();
+    });
+  }
+
+  /** Retry read receipts for the active conversation when a peer reconnects. */
+  private retryReadReceipts(peerId: string): void {
+    if (this.activeKey !== peerId) return;
+    const conv = this.convs.get(peerId);
+    if (!conv || conv.kind !== "peer") return;
+    for (const m of conv.messages) {
+      if (m.dir === "in" && m.mid && !m.readSent) this.markRead(conv, m);
+    }
   }
 
   private syncGroups(groups: Group[]): void {

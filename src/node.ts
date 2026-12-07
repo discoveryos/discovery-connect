@@ -723,13 +723,15 @@ export class DcNode extends EventEmitter {
   }
 
   /** Tell a peer that we have actually viewed one of their messages. */
-  async sendRead(target: string, mid: string): Promise<void> {
+  async sendRead(target: string, mid: string): Promise<boolean> {
     try {
       const peer = this.resolvePeer(target);
       const conn = this.connections.get(peer.id) ?? (await this.openConnection(peer));
       conn.send({ t: "read", mid });
+      return true;
     } catch {
       /* best effort */
+      return false;
     }
   }
 
