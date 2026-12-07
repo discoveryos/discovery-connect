@@ -155,6 +155,7 @@ export class DcTui {
   private lastClock = "";
   private statusText = "";
   private lastProgress = 0;
+  private chatFollow = true;
   private quitting = false;
 
   private agentMsgs = new Map<string, { msg: UiMessage; convKey: string | null }>();
@@ -230,10 +231,17 @@ export class DcTui {
       tags: true,
       scrollable: true,
       alwaysScroll: true,
+      mouse: true,
+      keys: true,
+      vi: true,
       border: { type: "line" },
       label: " Chat ",
       padding: { left: 1, right: 1 },
-      scrollbar: { ch: " " },
+      scrollbar: {
+        ch: " ",
+        style: { bg: "cyan" },
+        track: { ch: " ", style: { bg: "black" } },
+      },
       style: { border: { fg: "cyan" }, label: { fg: "cyan" } },
     });
 
@@ -396,10 +404,44 @@ export class DcTui {
     this.screen.key(["C-c"], () => void this.quit());
     this.screen.key(["tab"], () => this.toggleFocus());
     this.screen.key(["escape"], () => this.focusContacts());
+    this.screen.key(["pageup"], () => this.scrollChat(-1));
+    this.screen.key(["pagedown"], () => this.scrollChat(1));
+    this.screen.key(["C-home"], () => this.scrollChatTo(0));
+    this.screen.key(["C-end"], () => this.scrollChatTo(1));
+
+    // Blessed's built-in wheel handlers run first, then these keep our
+    // follow-the-tail state in sync with the new scroll position.
+    this.chat.on("wheelup", () => {
+      this.chatFollow = false;
+      this.screen.render();
+    });
+    this.chat.on("wheeldown", () => {
+      this.chatFollow = this.chatAtBottom();
+      this.screen.render();
+    });
 
     this.input.on("submit", (value: string) => this.onSubmit(value || ""));
     this.input.on("keypress", (ch: string, key: any) => this.onInputKey(ch, key));
     this.contacts.on("select", (_item: any, index: number) => this.onSelect(index));
+  }
+
+  private chatAtBottom(): boolean {
+    const perc = this.chat.getScrollPerc(true);
+    return perc < 0 || perc >= 99;
+  }
+
+  /** Scroll the chat pane by whole pages (negative = up). */
+  private scrollChat(pages: number): void {
+    const height = Math.max(1, (Number(this.chat.height) || 10) - 2);
+    this.chat.scroll(pages * height);
+    this.chatFollow = this.chatAtBottom();
+    this.screen.render();
+  }
+
+  private scrollChatTo(perc: number): void {
+    this.chat.setScrollPerc(perc);
+    this.chatFollow = this.chatAtBottom();
+    this.screen.render();
   }
 
   private toggleFocus(): void {
@@ -596,6 +638,7 @@ export class DcTui {
 
   private activate(key: string): void {
     this.activeKey = key;
+    this.chatFollow = true;
     const conv = this.convs.get(key);
     if (conv) {
       conv.unread = 0;
@@ -773,6 +816,16 @@ export class DcTui {
 
   private onInputKey(ch: string, key: any): void {
     if (key && (key.name === "enter" || key.name === "return")) return;
+    // The message box grabs keys while focused, so handle chat scrolling here
+    // as well as in the screen-level bindings.
+    if (key && key.name === "pageup") {
+      this.scrollChat(-1);
+      return;
+    }
+    if (key && key.name === "pagedown") {
+      this.scrollChat(1);
+      return;
+    }
     if (!this.activeKey) return;
     const conv = this.convs.get(this.activeKey);
     if (!conv) return;
@@ -822,6 +875,7 @@ export class DcTui {
       status: "sent",
     });
     this.scheduleHistorySave();
+    this.chatFollow = true;
     this.renderChat();
 
     if (conv.kind === "peer") {
@@ -1242,7 +1296,7 @@ export class DcTui {
       }
       this.chat.setLabel(" Chat ");
       this.chat.setContent(lines.join("\n"));
-      this.chat.setScrollPerc(100);
+      if (this.chatFollow) this.chat.setScrollPerc(100);
       return;
     }
 
@@ -1268,7 +1322,7 @@ export class DcTui {
       out.push(`{gray-fg}No messages yet - say hello!{/}`);
     }
     this.chat.setContent(out.join("\n"));
-    this.chat.setScrollPerc(100);
+    if (this.chatFollow) this.chat.setScrollPerc(100);
   }
 
   private renderMessageBox(m: UiMessage, width: number): string[] {
@@ -1353,8 +1407,10 @@ export class DcTui {
 
     const hints =
       W < 64
-        ? "{gray-fg}Tab focus | /help | Ctrl-C quit{/}"
-        : "{gray-fg}Tab focus | Enter send | /help | Ctrl-C quit{/}";
+        ? "{gray-fg}Tab focus | PgUp/PgDn | Ctrl-C quit{/}"
+        : W < 90
+        ? "{gray-fg}Tab focus | Enter send | PgUp/PgDn | /help | Ctrl-C quit{/}"
+        : "{gray-fg}Tab focus | Enter send | PgUp/PgDn scroll | /help | Ctrl-C quit{/}";
     this.footer.setContent(`${hints}\n${parts.join("   ")}`);
   }
 

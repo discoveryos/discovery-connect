@@ -206,6 +206,7 @@ dc banner --loop          # animate the sunset logo
 | --- | --- |
 | `Tab` | switch focus between the peer list and the input |
 | `↑/↓` or `j/k` | move in the peer/group list |
+| `PgUp` / `PgDn` | scroll older/newer messages in the chat pane (mouse wheel also works) |
 | `Enter` | open the selected conversation / send |
 | `Esc` | focus the peer list |
 | `/help` | show all commands |
